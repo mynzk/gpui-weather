@@ -1,0 +1,20 @@
+[package]
+name = "gpui-weather"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gpui-kit = "1.1.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+rust-embed = "8.14.0"
+reqwest = { version = "0.13", features = ["json", "query", "rustls"], default-features = false }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "time"] }
+thiserror = "2.0.23"
+dotenvy = "0.15.7"
+jiff = "1.1.1"
+dirs = "7.0.0"
+
+# 仅测试时启用：在无界面窗口中模拟点击和输入
+[dev-dependencies]
+gpui-kit = { version = "1.1.0", features = ["test-support"] }
