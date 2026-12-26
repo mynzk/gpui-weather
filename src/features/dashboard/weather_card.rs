@@ -3,15 +3,25 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
     Context, Entity, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px, rgb, rgba,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, linear_color_stop,
+    linear_gradient, px, rgb, rgba, svg,
 };
 
-use crate::features::dashboard::{
-    WeatherQuery, city_picker::CityPicker, weather_stat_chip::WeatherStatChip,
+use crate::{
+    features::dashboard::{
+        backdrop::Backdrop, city_picker::CityPicker, weather_stat_chip::WeatherStatChip,
+    },
+    repository::weather_repository::WeatherQuery,
 };
 
 /// 没有数据时代替数值显示的占位符。
 const NO_VALUE: &str = "--";
+
+// 卡片背景不随应用主题变化（见 `Backdrop`），上面的标签也使用固定颜色
+/// 浅色标签上的文字颜色
+const BADGE_TEXT: u32 = 0x1E253B;
+/// 白色圆底上的天气图标颜色
+const ICON: u32 = 0xEF8B47;
 
 /// 把可能缺失的数值转换为显示文本。
 fn text(value: Option<impl ToString>) -> String {
@@ -47,9 +57,10 @@ impl Render for WeatherCard {
         // 副标题中城市名后面的文字：有数据时为天气概述，否则为加载状态或错误原因
         let subtitle = match (weather, state.error()) {
             (Some(w), _) => w.description.to_string(),
-            (None, Some(error)) => error.to_string(),
-            (None, None) => "正在获取天气…".to_string(),
+            (None, _) => state.status_text(),
         };
+        let backdrop = Backdrop::of(weather);
+        let icon = weather.map_or("icons/cloud-sun.svg", |w| w.icon);
         // 右上角按钮：平时显示数据时间，点击可刷新
         let status = if state.is_loading() {
             "更新中…".to_string()
@@ -74,39 +85,67 @@ impl Render for WeatherCard {
 
         div()
             .relative()
-            .w_full()
-            .h_full()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
             .p_4()
             .rounded_3xl()
-            .border(px(1.))
-            .shadow_2xl()
-            .child(
+            .overflow_hidden()
+            .shadow_md()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(backdrop.from, 0.),
+                linear_color_stop(backdrop.to, 1.),
+            ))
+            .text_color(backdrop.text)
+            .child(match backdrop.image {
                 // 背景图：绝对定位铺满整张卡片
-                img("image/sunny_bg.png")
+                Some(image) => img(image)
                     .absolute()
-                    .overflow_hidden()
                     .inset_0()
                     .rounded_3xl()
                     .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                // 没有背景图时，用淡淡的大号天气图标作装饰
+                None => svg()
+                    .path(icon)
+                    .absolute()
+                    .right(px(-16.))
+                    .bottom(px(24.))
+                    .size(px(200.))
+                    .text_color(backdrop.text.alpha(0.12))
+                    .into_any_element(),
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .flex_1()
                     .items_center()
                     // 顶部：标题与天气描述，右侧为时间
                     .justify_between()
-                    .gap_10()
+                    .gap_4()
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
-                            .h_full()
+                            .min_w_0()
                             .gap_2()
-                            .child(div().bg(rgb(0xFFFFFF)).rounded_full().w(px(40.)).h(px(40.)))
+                            // 当前天气的图标
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(40.))
+                                    .rounded_full()
+                                    .bg(rgb(0xFFFFFF))
+                                    .child(svg().path(icon).size(px(24.)).text_color(rgb(ICON))),
+                            )
                             .child(
                                 div()
                                     .flex_col()
@@ -133,11 +172,11 @@ impl Render for WeatherCard {
                             .test_support()
                             .flex_none()
                             .bg(rgb(0xFFFFFF))
+                            .text_color(rgb(BADGE_TEXT))
                             .rounded_2xl()
                             .px_2()
                             .py_1()
                             .shadow_sm()
-                            .border(px(1.))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.query.update(cx, |query, cx| {
@@ -178,11 +217,11 @@ impl Render for WeatherCard {
                                     .child(
                                         div()
                                             .bg(rgb(0xFFFFFF))
+                                            .text_color(rgb(BADGE_TEXT))
                                             .rounded_2xl()
                                             .px_2()
                                             .py_1()
                                             .shadow_sm()
-                                            .border(px(1.))
                                             .text_sm()
                                             // 体感温度标签
                                             .child(format!("体感 {feels_like}°C")),
@@ -190,11 +229,11 @@ impl Render for WeatherCard {
                                     .child(
                                         div()
                                             .bg(rgb(0xFFD700))
+                                            .text_color(rgb(BADGE_TEXT))
                                             .rounded_2xl()
                                             .px_2()
                                             .py_1()
                                             .shadow_sm()
-                                            .border(px(1.))
                                             .text_sm()
                                             // 空气质量标签
                                             .child(format!("AQI {aqi}")),
@@ -230,12 +269,14 @@ impl Render for WeatherCard {
                     .child(
                         WeatherStatChip::new("能见度".into(), visibility.into(), Some("km".into()))
                             .bg(rgb(0xCBE16E))
+                            .text_color(rgb(BADGE_TEXT))
                             .flex_1(),
                     )
                     .child(
                         WeatherStatChip::new("湿度".into(), humidity.into(), Some("%".into()))
                             // 带透明度的颜色必须用 rgba；rgb 会忽略最高字节，变成淡黄色
                             .bg(rgba(0xFFFFFFF2))
+                            .text_color(rgb(BADGE_TEXT))
                             .flex_1(),
                     ),
             )

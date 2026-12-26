@@ -91,10 +91,6 @@ pub struct ColorScheme {
 }
 
 impl ColorScheme {
-    /// 方案名称，供 `by_name` 查找使用。
-    pub const LIGHT_NAME: &'static str = "天气日记 浅色";
-    pub const DARK_NAME: &'static str = "天气日记 深色";
-
     /// 浅色方案。
     pub fn light() -> Self {
         Self {
@@ -242,15 +238,6 @@ impl ColorScheme {
                 hex(0xE0662A),
                 hex(0xFF6B5E),
             ],
-        }
-    }
-
-    /// 按名称查找方案，不存在时返回 `None`。
-    pub fn by_name(name: &str) -> Option<Self> {
-        match name {
-            Self::LIGHT_NAME => Some(Self::light()),
-            Self::DARK_NAME => Some(Self::dark()),
-            _ => None,
         }
     }
 }

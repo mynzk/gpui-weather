@@ -11,10 +11,15 @@ rust-embed = "8.14.0"
 reqwest = { version = "0.13", features = ["json", "query", "rustls"], default-features = false }
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "time"] }
 thiserror = "2.0.23"
-dotenvy = "0.15.7"
 jiff = "1.1.1"
 dirs = "7.0.0"
 
 # 仅测试时启用：在无界面窗口中模拟点击和输入
 [dev-dependencies]
 gpui-kit = { version = "1.1.0", features = ["test-support"] }
+
+# 发布版本：跨 crate 优化并去掉符号表，换取更小、更快的可执行文件（编译会慢一些）
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -2,6 +2,7 @@
 //!
 //! 接口文档：<https://open-meteo.com/en/docs>，非商业用途免费，不需要 API Key。
 
+use gpui_kit::SharedString;
 use jiff::civil::Date;
 use serde::Deserialize;
 
@@ -9,7 +10,7 @@ use crate::{
     domain::{
         period::Period,
         timeline_info::TimelineInfo,
-        weather::{City, DayForecast, Weather},
+        weather::{City, DayForecast, HourForecast, Sky, Weather},
     },
     shared::api::{ApiClient, ApiError, Query},
 };
@@ -20,6 +21,9 @@ pub type WeatherQuery = Query<City, Weather>;
 /// 逐日天气的范围，均为接口允许的最大值。未来的天数包含今天。
 const PAST_DAYS: u32 = 92;
 const FORECAST_DAYS: u32 = 16;
+
+/// 逐小时预报显示的小时数。
+const HOURS: usize = 24;
 
 /// 天气仓库。天气预报与空气质量是两个独立的服务，地址不同。
 #[derive(Clone)]
@@ -60,15 +64,16 @@ impl WeatherRepository {
             ),
             (
                 "hourly",
-                "temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,uv_index,is_day"
+                "temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,uv_index,is_day,\
+                 precipitation_probability"
                     .to_string(),
             ),
             (
                 "daily",
                 "temperature_2m_max,temperature_2m_min,sunrise,sunset".to_string(),
             ),
-            // 只需要当天的数据
-            ("forecast_days", "1".to_string()),
+            // 今天和明天：逐小时预报会跨过零点
+            ("forecast_days", "2".to_string()),
         ]);
         self.forecast.get_json("/v1/forecast", &query).await
     }
@@ -79,7 +84,8 @@ impl WeatherRepository {
         query.extend([
             (
                 "daily",
-                "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,\
+                 precipitation_sum,wind_speed_10m_max,uv_index_max,sunrise,sunset"
                     .to_string(),
             ),
             ("past_days", PAST_DAYS.to_string()),
@@ -139,9 +145,10 @@ struct HourlyDto {
     wind_direction_10m: Vec<Option<f64>>,
     uv_index: Vec<Option<f64>>,
     is_day: Vec<Option<u8>>,
+    precipitation_probability: Vec<Option<f64>>,
 }
 
-/// 逐日数据：只请求了一天，因此每个数组只有一个元素。
+/// 逐日数据：请求了两天，只使用第一项（今天）。
 #[derive(Deserialize)]
 struct DailyDto {
     temperature_2m_max: Vec<f64>,
@@ -163,6 +170,11 @@ struct DaysDto {
     temperature_2m_max: Vec<Option<f64>>,
     temperature_2m_min: Vec<Option<f64>>,
     precipitation_probability_max: Vec<Option<f64>>,
+    precipitation_sum: Vec<Option<f64>>,
+    wind_speed_10m_max: Vec<Option<f64>>,
+    uv_index_max: Vec<Option<f64>>,
+    sunrise: Vec<Option<String>>,
+    sunset: Vec<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -185,9 +197,14 @@ impl ForecastDto {
             hourly,
             daily,
         } = self;
-        let (description, _) = describe(current.weather_code, current.is_day == 1);
+        let is_day = current.is_day == 1;
+        let (description, icon) = describe(current.weather_code, is_day);
 
         Ok(Weather {
+            today: date_of(&current.time).ok_or_else(missing)?,
+            sky: sky(current.weather_code),
+            is_day,
+            icon,
             observed_at: clock(&current.time).to_string().into(),
             description: description.into(),
             temp: round(current.temperature_2m),
@@ -205,6 +222,7 @@ impl ForecastDto {
                 .to_string()
                 .into(),
             timeline: hourly.timeline(),
+            hourly: hourly.upcoming(&current.time),
             daily: days,
         })
     }
@@ -222,6 +240,11 @@ impl DaysDto {
                 summary: summary.into(),
                 icon,
                 rain_chance: at(&self.precipitation_probability_max, i).map(round),
+                rain_sum: at(&self.precipitation_sum, i),
+                wind_max: at(&self.wind_speed_10m_max, i).map(round),
+                uv_max: at(&self.uv_index_max, i).map(round),
+                sunrise: clock_at(&self.sunrise, i),
+                sunset: clock_at(&self.sunset, i),
             })
         };
         self.time
@@ -256,15 +279,51 @@ impl HourlyDto {
             temp: round(at(&self.temperature_2m, i)?),
             summary: summary.into(),
             icon,
-            wind: format!(
-                "{} {} km/h",
-                wind_name(at(&self.wind_direction_10m, i)?),
-                round(at(&self.wind_speed_10m, i)?),
-            )
-            .into(),
+            wind: self.wind(i)?.into(),
             // 紫外线指数按惯例以整数呈现
             uv: at(&self.uv_index, i)?.round() as f32,
         })
+    }
+
+    /// 从 `now` 所在的小时开始，取 `HOURS` 个小时；缺少关键数据的小时会被跳过。
+    fn upcoming(&self, now: &str) -> Vec<HourForecast> {
+        // 时间格式固定为 `2026-12-23T14:30`，前 13 个字符精确到小时，可以直接按字典序比较
+        let this_hour = now.get(..13).unwrap_or(now);
+        let start = self
+            .time
+            .iter()
+            .position(|t| t.as_str() >= this_hour)
+            .unwrap_or(self.time.len());
+        self.time
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(HOURS)
+            .filter_map(|(i, time)| self.hour(i, time))
+            .collect()
+    }
+
+    fn hour(&self, i: usize, time: &str) -> Option<HourForecast> {
+        let (summary, icon) = describe(at(&self.weather_code, i)?, at(&self.is_day, i)? == 1);
+        Some(HourForecast {
+            date: date_of(time)?,
+            time: clock(time).to_string().into(),
+            temp: round(at(&self.temperature_2m, i)?),
+            summary: summary.into(),
+            icon,
+            wind: self.wind(i)?.into(),
+            rain_chance: at(&self.precipitation_probability, i).map(round),
+            uv: at(&self.uv_index, i).map(round),
+        })
+    }
+
+    /// 第 `i` 个小时的风向与风速，如 `西南风 4 km/h`。
+    fn wind(&self, i: usize) -> Option<String> {
+        Some(format!(
+            "{} {} km/h",
+            wind_name(at(&self.wind_direction_10m, i)?),
+            round(at(&self.wind_speed_10m, i)?),
+        ))
     }
 }
 
@@ -280,6 +339,20 @@ fn round(v: f64) -> i32 {
 /// 从 `2026-12-23T14:30` 中取出 `14:30`。
 fn clock(iso: &str) -> &str {
     iso.split_once('T').map_or(iso, |(_, time)| time)
+}
+
+/// 从 `2026-12-23T14:30` 中取出日期。
+fn date_of(iso: &str) -> Option<Date> {
+    iso.split_once('T')
+        .map_or(iso, |(date, _)| date)
+        .parse()
+        .ok()
+}
+
+/// 读取数组中第 `i` 项的时刻，如 `06:07`。
+fn clock_at(values: &[Option<String>], i: usize) -> Option<SharedString> {
+    let iso = values.get(i)?.as_deref()?;
+    Some(clock(iso).to_string().into())
 }
 
 /// 把风向角度转换为名称。角度表示风吹来的方向，0° 为正北，顺时针增加。
@@ -321,13 +394,27 @@ fn describe(code: u8, is_day: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// 把 WMO 天气代码归为几个大类。
+fn sky(code: u8) -> Sky {
+    match code {
+        0..=2 => Sky::Clear,
+        45 | 48 => Sky::Fog,
+        51..=67 | 80..=82 => Sky::Rain,
+        71..=77 | 85 | 86 => Sky::Snow,
+        95..=99 => Sky::Thunder,
+        _ => Sky::Cloudy,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// 按接口的真实格式构造返回数据，每小时一条。
     fn sample() -> serde_json::Value {
-        let hours: Vec<String> = (0..24).map(|h| format!("2026-12-23T{h:02}:00")).collect();
+        let hours: Vec<String> = (0..48)
+            .map(|h| format!("2026-12-{}T{:02}:00", 23 + h / 24, h % 24))
+            .collect();
         serde_json::json!({
             "current": {
                 "time": "2026-12-23T13:30", "temperature_2m": 34.2,
@@ -338,12 +425,13 @@ mod tests {
             "hourly": {
                 "time": hours,
                 // 气温直接用小时数，便于确认取的是哪个整点
-                "temperature_2m": (0..24).map(f64::from).collect::<Vec<_>>(),
-                "weather_code": vec![0; 24],
-                "wind_speed_10m": vec![3.6; 24],
-                "wind_direction_10m": vec![225; 24],
-                "uv_index": vec![6.25; 24],
-                "is_day": (0..24).map(|h| u8::from((6..18).contains(&h))).collect::<Vec<_>>()
+                "temperature_2m": (0..48).map(|h| f64::from(h % 24)).collect::<Vec<_>>(),
+                "weather_code": vec![0; 48],
+                "wind_speed_10m": vec![3.6; 48],
+                "wind_direction_10m": vec![225; 48],
+                "uv_index": vec![6.25; 48],
+                "precipitation_probability": vec![20; 48],
+                "is_day": (0..48).map(|h| u8::from((6..18).contains(&(h % 24)))).collect::<Vec<_>>()
             },
             "daily": {
                 "temperature_2m_max": [34.3], "temperature_2m_min": [24.0],
@@ -384,6 +472,38 @@ mod tests {
     }
 
     #[test]
+    fn hourly_starts_now_and_crosses_midnight() {
+        let w = convert(sample()).unwrap();
+        assert_eq!(w.today, jiff::civil::date(2026, 12, 23));
+        assert_eq!(w.hourly.len(), HOURS);
+        // 现在是 13:30，第一项应是 13:00 而不是 14:00
+        assert_eq!(w.hourly[0].time.as_ref(), "13:00");
+        assert_eq!(w.hourly[0].date, w.today);
+        assert_eq!(w.hourly[0].rain_chance, Some(20));
+        let last = w.hourly.last().unwrap();
+        assert_eq!(last.time.as_ref(), "12:00");
+        assert_eq!(last.date, w.today.tomorrow().unwrap());
+    }
+
+    #[test]
+    fn sky_agrees_with_the_description() {
+        for code in 0..=99 {
+            let (text, _) = describe(code, true);
+            let expected = match text {
+                "晴" | "少云" => Sky::Clear,
+                "雾" => Sky::Fog,
+                "雷雨" => Sky::Thunder,
+                t if t.contains('雪') => Sky::Snow,
+                t if t.contains('雨') => Sky::Rain,
+                "阴" => Sky::Cloudy,
+                // 没有定义的代码，归类无关紧要
+                _ => continue,
+            };
+            assert_eq!(sky(code), expected, "代码 {code}（{text}）");
+        }
+    }
+
+    #[test]
     fn null_values_are_tolerated() {
         let mut json = sample();
         json["current"]["visibility"] = serde_json::Value::Null;
@@ -409,7 +529,12 @@ mod tests {
             "weather_code": [3, 0, 61],
             "temperature_2m_max": [3.9, null, -0.3],
             "temperature_2m_min": [-6.4, -5.0, -4.8],
-            "precipitation_probability_max": [0, 10, null]
+            "precipitation_probability_max": [0, 10, null],
+            "precipitation_sum": [0.0, 0.0, 1.2],
+            "wind_speed_10m_max": [12.4, 3.0, null],
+            "uv_index_max": [7.35, 1.0, 2.0],
+            "sunrise": ["2026-12-23T06:07", null, null],
+            "sunset": ["2026-12-23T17:37", null, null]
         }))
         .unwrap();
         let days = dto.into_days();
@@ -417,6 +542,9 @@ mod tests {
         assert_eq!(days[0].date, jiff::civil::date(2026, 12, 23));
         assert_eq!((days[0].high, days[0].low), (4, -6));
         assert_eq!(days[0].rain_chance, Some(0));
+        assert_eq!((days[0].wind_max, days[0].uv_max), (Some(12), Some(7)));
+        assert_eq!(days[0].sunrise.as_deref(), Some("06:07"));
+        assert_eq!((days[1].wind_max, &days[1].sunset), (None, &None));
         assert_eq!(days[1].summary.as_ref(), "小雨");
         assert_eq!(days[1].rain_chance, None);
     }
@@ -453,5 +581,7 @@ mod tests {
         assert_eq!(w.timeline.len(), 4);
         assert!(w.aqi.is_some());
         assert_eq!(w.daily.len(), (PAST_DAYS + FORECAST_DAYS) as usize);
+        assert_eq!(w.hourly.len(), HOURS);
+        assert_eq!(w.upcoming().count(), FORECAST_DAYS as usize);
     }
 }

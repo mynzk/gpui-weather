@@ -1,19 +1,14 @@
 //! 城市仓库：按名称搜索城市，以及在本地保存上次选择的城市。
 
-use std::{fs, io, path::PathBuf, time::Duration};
-
 use serde::Deserialize;
 
 use crate::{
     domain::weather::City,
     shared::{
         api::{ApiClient, ApiError},
-        storage::write_atomic,
+        storage::JsonStore,
     },
 };
-
-/// 停止输入多久后才真正发起搜索。
-const DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// 城市搜索，使用 Open-Meteo 的地名接口。
 /// 文档：<https://open-meteo.com/en/docs/geocoding-api>
@@ -30,11 +25,7 @@ impl CityRepository {
     }
 
     /// 按名称搜索城市，没有匹配时返回空列表。
-    ///
-    /// 先等待一小段时间再请求：配合 `Query`（新的 key 会取消旧任务），
-    /// 连续输入时只有最后一次会真正发出请求，即「防抖」。
     pub async fn search(&self, name: String) -> Result<Vec<City>, ApiError> {
-        tokio::time::sleep(DEBOUNCE).await;
         let query = [
             ("name", name),
             ("count", "10".to_string()),
@@ -88,30 +79,13 @@ impl SearchDto {
     }
 }
 
-/// 把当前城市保存为本地 JSON 文件，下次启动时恢复。
-pub struct CityStore {
-    path: PathBuf,
-}
-
-impl CityStore {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
-    }
-
-    /// 读取保存的城市。文件不存在或无法解析时返回 `None`，由调用方使用默认城市。
-    pub fn load(&self) -> Option<City> {
-        let text = fs::read_to_string(&self.path).ok()?;
-        serde_json::from_str(&text).ok()
-    }
-
-    /// 保存城市，覆盖上一次的选择。
-    pub fn save(&self, city: &City) -> io::Result<()> {
-        write_atomic(&self.path, serde_json::to_string_pretty(city)?)
-    }
-}
+/// 把当前城市保存在本地，下次启动时恢复。
+pub type CityStore = JsonStore<City>;
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

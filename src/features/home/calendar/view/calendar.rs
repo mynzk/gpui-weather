@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
@@ -35,6 +36,15 @@ const TOOLS: [(Mark, &str, &str); 4] = [
     (Mark::Highlight, "高亮", "icon/tool-highlight.svg"),
     (Mark::Star, "星标", "icon/tool-star.svg"),
 ];
+
+/// 标记的显示名称和图标路径。
+pub(super) fn describe_mark(mark: Mark) -> (&'static str, &'static str) {
+    TOOLS
+        .iter()
+        .find(|(m, ..)| *m == mark)
+        .map(|(_, name, icon)| (*name, *icon))
+        .expect("TOOLS 包含所有标记")
+}
 
 /// 提交笔记的结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +106,7 @@ impl CalendarSidebar {
         let note = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(3)
-                .placeholder("为这一天写点笔记（例如：下午带伞，16:00 约了喝咖啡）...")
+                .placeholder("写点笔记，例如：下午带伞")
         });
 
         // 模型变化（写入完成、出错等）-> 重绘
@@ -148,10 +158,8 @@ impl CalendarSidebar {
         // 没有这一天的数据：区分加载失败、加载中，以及日期超出范围
         let summary = if state.data().is_some() {
             "暂无这一天的预报".to_string()
-        } else if let Some(error) = state.error() {
-            error.to_string()
         } else {
-            "正在获取天气…".to_string()
+            state.status_text()
         };
         DayWeatherText {
             icon: "icons/cloud.svg",
@@ -257,6 +265,14 @@ impl CalendarSidebar {
             });
         }
         cx.notify();
+    }
+
+    /// 点击「展开详情」：先保存正在输入的内容，让抽屉显示最新的笔记。
+    /// 缺少标记而无法保存时留在原处并显示提示，与切换日期的规则相同。
+    fn open_detail(&mut self, cx: &mut Context<Self>) {
+        if self.commit_note(cx) != CommitResult::MissingMark {
+            cx.emit(CalendarEvent::OpenDetail(self.selected));
+        }
     }
 
     /// 点击「保存笔记」按钮。
@@ -663,6 +679,7 @@ impl CalendarSidebar {
                 div()
                     // 展开详情按钮：只发出事件，由宿主处理
                     .id("open-drawer")
+                    .test_support()
                     .flex()
                     .flex_1()
                     .items_center()
@@ -680,9 +697,7 @@ impl CalendarSidebar {
                             .text_color(s.accent),
                     )
                     .child(div().text_sm().text_color(s.text).child("展开详情"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.emit(CalendarEvent::OpenDetail(this.selected));
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.open_detail(cx))),
             )
             .child(
                 div()
@@ -776,7 +791,7 @@ mod tests {
 
     use gpui_kit::{AnyWindowHandle, TestAppContext, WindowOptions};
 
-    use super::super::super::utils::date_utils::{CalendarStore as _, MemoryStore};
+    use super::super::super::utils::store::{CalendarStore as _, MemoryStore};
     use super::*;
     use crate::{
         domain::weather::{City, DayForecast, Weather},
@@ -787,19 +802,6 @@ mod tests {
     fn weather_of(city: &City, today: Date) -> Weather {
         let high = city.latitude as i32;
         Weather {
-            observed_at: "14:30".into(),
-            description: "晴".into(),
-            temp: high,
-            feels_like: high,
-            temp_max: high,
-            temp_min: 0,
-            pressure: 1010,
-            humidity: 50,
-            visibility_km: None,
-            aqi: None,
-            sunrise: "06:00".into(),
-            sunset: "18:00".into(),
-            timeline: vec![],
             daily: vec![DayForecast {
                 date: today,
                 high,
@@ -807,7 +809,13 @@ mod tests {
                 summary: "晴".into(),
                 icon: "icons/sun.svg",
                 rain_chance: Some(30),
+                rain_sum: None,
+                wind_max: None,
+                uv_max: None,
+                sunrise: None,
+                sunset: None,
             }],
+            ..Weather::sample()
         }
     }
 
@@ -886,6 +894,37 @@ mod tests {
         type_note(window, &sidebar, "", cx);
         sidebar.update(cx, |view, cx| view.save_clicked(cx));
         assert!(sidebar.read_with(cx, |view, _| view.detail_error.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn opening_details_saves_the_draft_first(cx: &mut TestAppContext) {
+        let store = Arc::new(MemoryStore::default());
+        let (window, sidebar) = open_sidebar(store.clone(), cx);
+        let day = sidebar.read_with(cx, |view, _| view.selected);
+        let opened = Arc::new(std::sync::Mutex::new(vec![]));
+        let log = opened.clone();
+        cx.update(|cx| {
+            cx.subscribe(&sidebar, move |_, CalendarEvent::OpenDetail(date), _| {
+                log.lock().unwrap().push(*date)
+            })
+            .detach();
+        });
+
+        // 有笔记但没有标记：不打开，只提示
+        type_note(window, &sidebar, "带伞", cx);
+        sidebar.update(cx, |view, cx| view.open_detail(cx));
+        assert!(opened.lock().unwrap().is_empty());
+        assert!(sidebar.read_with(cx, |view, _| view.detail_error.is_some()));
+
+        cx.update_window(window, |_, window, cx| {
+            sidebar.update(cx, |view, cx| {
+                view.toggle_mark(Some(Mark::Star), window, cx);
+                view.open_detail(cx);
+            });
+        })
+        .unwrap();
+        assert_eq!(*opened.lock().unwrap(), [day]);
+        assert_eq!(store.load().unwrap().entry(day).note, "带伞");
     }
 
     #[gpui_kit::test]

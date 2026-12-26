@@ -35,7 +35,7 @@ pub struct Query<K, T> {
 impl<K, T> Query<K, T>
 where
     K: Clone + PartialEq + 'static,
-    T: Clone + Send + 'static,
+    T: Send + 'static,
 {
     /// 创建查询，此时不会发起请求。
     pub fn new(
@@ -90,20 +90,13 @@ where
         }
     }
 
-    /// 标记为过期，下次 `ensure_fresh` 会重新加载（例如应用重新获得焦点时）。
-    pub fn invalidate(&mut self) {
-        self.fetched_at = None;
-    }
-
     /// 真正发起请求，并在完成后更新状态。
     fn fetch(&mut self, key: K, cx: &mut Context<Self>) {
+        // 把现有数据从旧状态中取出来继续显示，不克隆（天气里有一百多天的逐日数据）。
         // 切换 key 后，旧数据属于另一个 key，不能当作 stale 使用。
         let key_changed = self.key.as_ref() != Some(&key);
-        let stale = if key_changed {
-            None
-        } else {
-            self.state.data().cloned()
-        };
+        let previous = std::mem::replace(&mut self.state, Load::Idle).into_data();
+        let stale = if key_changed { None } else { previous };
 
         self.key = Some(key.clone());
         self.state = Load::Loading { stale };
@@ -129,7 +122,7 @@ where
                     Err(ApiError::Cancelled) => return,
                     Err(error) => {
                         // 失败时保留旧数据，界面可以继续显示
-                        let stale = this.state.data().cloned();
+                        let stale = std::mem::replace(&mut this.state, Load::Idle).into_data();
                         this.state = Load::Failed { error, stale };
                     }
                 }
@@ -185,6 +178,51 @@ mod tests {
         query.update(cx, |q, cx| q.refresh_if_stale(cx));
         settle(cx);
         query.read_with(cx, |q, _| assert_eq!(q.state().data(), Some(&7)));
+    }
+
+    /// 结果类型不要求 `Clone`：旧数据在状态之间转移，而不是复制。
+    #[derive(Debug, PartialEq)]
+    struct NotClone(u32);
+
+    #[gpui_kit::test]
+    fn failed_refresh_keeps_old_data_until_the_key_changes(cx: &mut TestAppContext) {
+        init(cx);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let query = cx.new(|_| {
+            Query::new(Duration::from_secs(60), move |key: u32| {
+                let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
+                Box::pin(async move {
+                    if first {
+                        Ok(NotClone(key))
+                    } else {
+                        Err(ApiError::Network)
+                    }
+                })
+            })
+        });
+
+        query.update(cx, |q, cx| q.ensure_fresh(7, cx));
+        settle(cx);
+        query.read_with(cx, |q, _| assert_eq!(q.state().data(), Some(&NotClone(7))));
+
+        // 刷新期间和刷新失败后，仍然显示上一次的数据
+        query.update(cx, |q, cx| {
+            q.refresh(cx);
+            assert!(q.state().is_loading());
+            assert_eq!(q.state().data(), Some(&NotClone(7)));
+        });
+        settle(cx);
+        query.read_with(cx, |q, _| {
+            assert!(matches!(q.state().error(), Some(ApiError::Network)));
+            assert_eq!(q.state().data(), Some(&NotClone(7)));
+        });
+
+        // 换了 key，旧数据不再适用
+        query.update(cx, |q, cx| {
+            q.ensure_fresh(8, cx);
+            assert_eq!(q.state().data(), None);
+        });
     }
 
     #[gpui_kit::test]

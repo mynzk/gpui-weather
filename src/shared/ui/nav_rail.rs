@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::*;
+use gpui_kit::component::{tooltip::Tooltip, *};
 use gpui_kit::*;
 
 use crate::shared::theme::{ColorScheme, SchemeExt};
@@ -44,14 +44,14 @@ impl Page {
     }
 }
 
-/// 页面对应的图标。
-fn icon_for(page: Page) -> IconName {
+/// 页面对应图标的资源路径。
+fn icon_for(page: Page) -> &'static str {
     match page {
-        Page::Dashboard => IconName::LayoutDashboard,
-        Page::Hourly => IconName::ArrowRight,
-        Page::Daily => IconName::Calendar,
-        Page::Locations => IconName::ArrowUp,
-        Page::Settings => IconName::Settings,
+        Page::Dashboard => "icons/layout-dashboard.svg",
+        Page::Hourly => "icons/clock.svg",
+        Page::Daily => "icons/calendar.svg",
+        Page::Locations => "icons/map-pin.svg",
+        Page::Settings => "icons/settings.svg",
     }
 }
 
@@ -136,9 +136,10 @@ fn brand(s: &ColorScheme) -> impl IntoElement {
 }
 
 /// 单个导航项，`active` 表示是否为当前页面。
-fn nav_item(page: Page, active: bool, s: &ColorScheme, on_select: OnSelect) -> Stateful<Div> {
+fn nav_item(page: Page, active: bool, s: &ColorScheme, on_select: OnSelect) -> AnyElement {
     let base = div()
         .id(page.key())
+        .test_support()
         .flex()
         .items_center()
         .justify_center()
@@ -146,16 +147,19 @@ fn nav_item(page: Page, active: bool, s: &ColorScheme, on_select: OnSelect) -> S
         .rounded_2xl()
         .cursor_pointer()
         .on_click(move |_, window, cx| on_select(page, window, cx))
-        .child(Icon::new(icon_for(page)).size_5());
+        .tooltip(move |window, cx| Tooltip::new(page.title()).build(window, cx))
+        .child(Icon::empty().path(icon_for(page)).size_5());
 
     // 当前页高亮显示，其余项只有悬停效果
     if active {
         base.text_color(s.navy_surface)
             .bg(s.apricot_accent)
             .shadow_md()
+            .into_any_element()
     } else {
         let hover_bg = s.surface_container;
         base.text_color(s.on_surface_variant)
             .hover(move |style| style.bg(hover_bg))
+            .into_any_element()
     }
 }

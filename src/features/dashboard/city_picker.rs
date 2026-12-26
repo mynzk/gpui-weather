@@ -1,10 +1,8 @@
-//! 城市选择器：显示当前城市，点击后弹出面板，可选择常用城市或搜索。
+//! 城市选择器：显示当前城市，点击后弹出可搜索的城市列表。
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     Sizable as _,
-    button::{Button, ButtonVariants as _},
-    input::{Input, InputEvent, InputState},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     popover::Popover,
 };
 use gpui_kit::{
@@ -13,25 +11,19 @@ use gpui_kit::{
 };
 
 use crate::{
-    domain::weather::City,
-    features::dashboard::{CityQuery, WeatherQuery},
-    repository::city_repository::CityStore,
-    shared::theme::SchemeExt,
+    features::{
+        dashboard::backdrop::Backdrop,
+        locations::{CityList, CityQuery, CitySelected},
+    },
+    repository::{city_repository::CityStore, weather_repository::WeatherQuery},
 };
 
-/// 至少输入几个字才联网搜索；少于两个字时接口不返回结果。
-const MIN_SEARCH_CHARS: usize = 2;
-
-/// 城市选择器的状态。当前城市就是天气查询的 key，这里不再另存一份。
+/// 城市选择器的状态。
 pub struct CityPicker {
-    /// 天气查询，切换城市即切换它的 key
+    /// 天气查询，它的 key 就是当前城市
     weather: Entity<WeatherQuery>,
-    /// 城市搜索，以输入的文字为 key
-    search: Entity<CityQuery>,
-    /// 搜索框
-    input: Entity<InputState>,
-    /// 保存所选城市
-    store: CityStore,
+    /// 弹出面板中的城市列表
+    list: Entity<CityList>,
     /// 面板是否打开
     open: bool,
 }
@@ -44,78 +36,19 @@ impl CityPicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索城市，如 巴黎"));
+        let list = cx.new(|cx| CityList::new(weather.clone(), search, store, window, cx));
 
         cx.observe(&weather, |_, _, cx| cx.notify()).detach();
-        cx.observe(&search, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
-            InputEvent::Change => this.start_search(cx),
-            // 回车：选中列表里的第一个城市
-            InputEvent::PressEnter { .. } => {
-                if let Some(city) = this.candidates(cx).into_iter().next() {
-                    this.select(city, window, cx);
-                }
-            }
-            _ => {}
+        // 选好城市后关闭面板
+        cx.subscribe_in(&list, window, |this, _, _: &CitySelected, window, cx| {
+            this.set_open(false, window, cx);
         })
         .detach();
 
         Self {
             weather,
-            search,
-            input,
-            store,
+            list,
             open: false,
-        }
-    }
-
-    /// 搜索框中的文字，已去掉首尾空格。
-    fn keyword(&self, cx: &Context<Self>) -> String {
-        self.input.read(cx).value().trim().to_string()
-    }
-
-    fn start_search(&mut self, cx: &mut Context<Self>) {
-        let keyword = self.keyword(cx);
-        if keyword.chars().count() >= MIN_SEARCH_CHARS {
-            self.search
-                .update(cx, |search, cx| search.ensure_fresh(keyword, cx));
-        }
-        cx.notify();
-    }
-
-    /// 面板中列出的城市：先是名称匹配的常用城市，再是联网搜索的结果。
-    ///
-    /// 常用城市也要参与匹配，因为接口搜不到某些中文名（如「胡志明市」）。
-    fn candidates(&self, cx: &Context<Self>) -> Vec<City> {
-        let keyword = self.keyword(cx);
-        let mut cities = City::presets();
-        cities.retain(|city| city.name.contains(&keyword));
-
-        let search = self.search.read(cx);
-        // 只使用与当前文字对应的结果，忽略上一次搜索留下的
-        if search.key() == Some(&keyword) {
-            for city in search.state().data().into_iter().flatten() {
-                if !cities.iter().any(|c| c.is_same_place(city)) {
-                    cities.push(city.clone());
-                }
-            }
-        }
-        cities
-    }
-
-    /// 列表下方的提示：搜索中、出错或没有结果。
-    fn hint(&self, no_candidates: bool, cx: &Context<Self>) -> Option<String> {
-        let keyword = self.keyword(cx);
-        if keyword.chars().count() < MIN_SEARCH_CHARS {
-            return no_candidates.then(|| format!("请至少输入 {MIN_SEARCH_CHARS} 个字"));
-        }
-        let state = self.search.read(cx).state();
-        if state.is_loading() {
-            Some("搜索中…".to_string())
-        } else if let Some(error) = state.error() {
-            Some(format!("搜索失败：{error}"))
-        } else {
-            no_candidates.then(|| "没有找到，可换用英文名试试".to_string())
         }
     }
 
@@ -123,95 +56,20 @@ impl CityPicker {
         self.open = open;
         if open {
             // 每次打开都从常用城市列表开始
-            self.input
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.list.update(cx, |list, cx| list.reset(window, cx));
         }
         cx.notify();
-    }
-
-    /// 切换到指定城市：保存选择、加载天气、关闭面板。
-    fn select(&mut self, city: City, window: &mut Window, cx: &mut Context<Self>) {
-        // 保存失败只影响下次启动时的默认城市，不妨碍本次切换
-        if let Err(error) = self.store.save(&city) {
-            eprintln!("保存所选城市失败：{error}");
-        }
-        self.weather
-            .update(cx, |weather, cx| weather.ensure_fresh(city, cx));
-        self.set_open(false, window, cx);
-    }
-
-    /// 弹出面板的内容：搜索框 + 城市列表 + 提示。
-    fn render_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let s = cx.scheme();
-        let current = self.weather.read(cx).key().cloned();
-        let cities = self.candidates(cx);
-        let hint = self.hint(cities.is_empty(), cx);
-
-        let rows = cities.into_iter().enumerate().map(|(i, city)| {
-            let is_current = current.as_ref() == Some(&city);
-            div()
-                .id(("city-option", i))
-                .test_support()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .px_2()
-                .py_1()
-                .rounded_lg()
-                .cursor_pointer()
-                .hover(move |style| style.bg(s.surface_hover))
-                // 当前城市用强调色标出
-                .text_color(if is_current { s.accent } else { s.text })
-                .child(div().flex_none().child(city.name.clone()))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .text_color(s.text_muted)
-                        .child(city.region.clone()),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select(city.clone(), window, cx);
-                }))
-        });
-
-        div()
-            .w(px(280.))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Input::new(&self.input).id("city-search"))
-            .child(
-                div()
-                    .id("city-list")
-                    .test_support()
-                    .max_h(px(280.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .children(rows),
-            )
-            .children(hint.map(|hint| {
-                div()
-                    .id("city-hint")
-                    .test_support()
-                    .px_2()
-                    .text_sm()
-                    .text_color(s.text_muted)
-                    .child(hint)
-            }))
     }
 }
 
 impl Render for CityPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self
-            .weather
-            .read(cx)
+        let query = self.weather.read(cx);
+        let name = query
             .key()
             .map_or_else(|| "选择城市".into(), |city| city.name.clone());
+        // 按钮直接显示在天气卡片的背景上，文字颜色要与背景搭配
+        let color = Backdrop::of(query.state().data()).text;
         let view = cx.weak_entity();
 
         Popover::new("city-popover")
@@ -221,15 +79,24 @@ impl Render for CityPicker {
                     .ok();
             })
             // 打开后焦点直接进入搜索框
-            .track_focus(&self.input.focus_handle(cx))
+            .track_focus(&self.list.focus_handle(cx))
             .trigger(
                 Button::new("city-trigger")
-                    .text()
+                    // `custom` 的前景色同时作用于文字和下拉箭头
+                    .custom(ButtonCustomVariant::new(cx).foreground(color.into()))
                     .small()
+                    .px_0()
                     .label(name)
                     .dropdown_caret(true),
             )
-            .children(self.open.then(|| self.render_panel(cx)))
+            .children(self.open.then(|| {
+                div()
+                    .id("city-panel")
+                    .w(px(280.))
+                    .max_h(px(340.))
+                    .overflow_y_scroll()
+                    .child(self.list.clone())
+            }))
     }
 }
 
@@ -245,7 +112,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        domain::weather::Weather, features::dashboard::weather_card::WeatherCard,
+        domain::weather::{City, Weather},
+        features::dashboard::weather_card::WeatherCard,
         shared::api::ApiError,
     };
 
@@ -256,25 +124,6 @@ mod tests {
         /// 依次记录请求过天气的城市名
         requests: Arc<Mutex<Vec<String>>>,
         path: PathBuf,
-    }
-
-    fn sample_weather() -> Weather {
-        Weather {
-            observed_at: "14:30".into(),
-            description: "晴".into(),
-            temp: 20,
-            feels_like: 20,
-            temp_max: 25,
-            temp_min: 15,
-            pressure: 1010,
-            humidity: 50,
-            visibility_km: None,
-            aqi: None,
-            sunrise: "06:00".into(),
-            sunset: "18:00".into(),
-            timeline: vec![],
-            daily: vec![],
-        }
     }
 
     fn paris() -> City {
@@ -303,7 +152,7 @@ mod tests {
         let weather = cx.new(|cx| {
             let mut query = WeatherQuery::new(Duration::from_secs(60), move |city: City| {
                 log.lock().unwrap().push(city.name.to_string());
-                Box::pin(async { Ok(sample_weather()) })
+                Box::pin(async { Ok(Weather::sample()) })
             });
             query.ensure_fresh(City::ho_chi_minh(), cx);
             query

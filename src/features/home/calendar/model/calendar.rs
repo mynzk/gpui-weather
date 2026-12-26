@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui_kit::{Context, SharedString};
 use jiff::civil::Date;
 
-use super::super::utils::date_utils::{CalendarStore, StoreError};
+use super::super::utils::store::{CalendarStore, StoreError};
 use crate::domain::calendar::{CalendarData, DayEntry, Mark};
 
 /// 日历的状态模型。
@@ -46,6 +46,11 @@ impl CalendarModel {
         self.data.entry(date)
     }
 
+    /// `date` 所在月份的全部记录，按日期排序。
+    pub fn month_entries(&self, date: Date) -> Vec<(Date, DayEntry)> {
+        self.data.month_entries(date)
+    }
+
     /// 最近一次读写错误。
     pub fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()
@@ -54,13 +59,6 @@ impl CalendarModel {
     /// 设置标记，有变化时才保存。
     pub fn set_mark(&mut self, date: Date, mark: Option<Mark>, cx: &mut Context<Self>) {
         if self.data.set_mark(date, mark) {
-            self.persist(cx);
-        }
-    }
-
-    /// 设置笔记，有变化时才保存。
-    pub fn set_note(&mut self, date: Date, note: &str, cx: &mut Context<Self>) {
-        if self.data.set_note(date, note) {
             self.persist(cx);
         }
     }

@@ -25,6 +25,8 @@ icon_assets!(
         CloudRainWind,
         CloudSnow,
         CloudSun,
+        Clock,
+        MapPin,
         Wind,
     ]
 );

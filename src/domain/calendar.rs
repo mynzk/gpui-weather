@@ -78,6 +78,15 @@ impl CalendarData {
         self.days.get(&day_key(date)).cloned().unwrap_or_default()
     }
 
+    /// `date` 所在月份的全部记录，按日期排序。
+    pub fn month_entries(&self, date: Date) -> Vec<(Date, DayEntry)> {
+        let (first, last) = (date.first_of_month(), date.last_of_month());
+        self.days
+            .range(day_key(first)..=day_key(last))
+            .filter_map(|(key, entry)| Some((key.parse().ok()?, entry.clone())))
+            .collect()
+    }
+
     /// 设置或清除标记；清除标记时会同时清空笔记。
     /// 返回 `true` 表示数据确实发生了变化（用来判断是否需要写文件）。
     pub fn set_mark(&mut self, date: Date, mark: Option<Mark>) -> bool {
@@ -89,19 +98,8 @@ impl CalendarData {
         })
     }
 
-    /// 设置笔记（去掉末尾空白）。没有标记的日期不能写笔记，此时不做修改。
+    /// 同时设置标记和笔记（笔记会去掉末尾空白）；有笔记但没有标记时拒绝修改并返回 `false`。
     /// 返回值含义同 `set_mark`。
-    pub fn set_note(&mut self, date: Date, note: &str) -> bool {
-        let note = note.trim_end().to_string();
-        self.update(date, |e| {
-            if !note.is_empty() && e.mark.is_none() {
-                return;
-            }
-            e.note = note;
-        })
-    }
-
-    /// 同时设置标记和笔记；有笔记但没有标记时拒绝修改并返回 `false`。
     pub fn set_entry(&mut self, date: Date, mark: Option<Mark>, note: &str) -> bool {
         let note = note.trim_end().to_string();
         if !note.is_empty() && mark.is_none() {
@@ -258,17 +256,17 @@ mod tests {
     }
 
     #[test]
-    fn set_mark_and_note_report_changes_and_clean_up() {
+    fn setters_report_changes_and_clean_up() {
         let mut data = CalendarData::default();
         let day = date(2026, 12, 2);
 
         assert!(data.set_mark(day, Some(Mark::Star)));
         assert!(!data.set_mark(day, Some(Mark::Star))); // 没有变化 -> 无需写入
-        assert!(data.set_note(day, "带伞  \n"));
+        assert!(data.set_entry(day, Some(Mark::Star), "带伞  \n"));
         assert_eq!(data.entry(day).note, "带伞"); // 去掉末尾空白
 
         assert!(data.set_mark(day, None));
-        assert!(!data.set_note(day, ""));
+        assert!(!data.set_entry(day, None, ""));
         assert!(data.days.is_empty()); // 空记录会从文件中彻底删除
     }
 
@@ -289,10 +287,28 @@ mod tests {
     }
 
     #[test]
+    fn month_entries_are_sorted_and_stay_within_the_month() {
+        let mut data = CalendarData::default();
+        for day in [
+            date(2026, 12, 31),
+            date(2026, 11, 30),
+            date(2026, 12, 1),
+            date(2027, 1, 1),
+        ] {
+            data.set_mark(day, Some(Mark::Star));
+        }
+        let days: Vec<Date> = data
+            .month_entries(date(2026, 12, 15))
+            .into_iter()
+            .map(|(day, _)| day)
+            .collect();
+        assert_eq!(days, [date(2026, 12, 1), date(2026, 12, 31)]);
+    }
+
+    #[test]
     fn json_roundtrip_and_tolerates_missing_fields() {
         let mut data = CalendarData::default();
-        data.set_mark(date(2026, 12, 2), Some(Mark::Highlight));
-        data.set_note(date(2026, 12, 2), "16:00 喝咖啡");
+        data.set_entry(date(2026, 12, 2), Some(Mark::Highlight), "16:00 喝咖啡");
 
         let json = serde_json::to_string(&data).unwrap();
         assert!(json.contains("\"highlight\""));

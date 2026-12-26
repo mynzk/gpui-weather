@@ -1,7 +1,7 @@
 //! 本地存储。模型只认识 `CalendarStore` trait，不关心文件或 JSON。
 //! 将来想换成 SQLite，只需新写一个实现。
 
-use std::{fs, io, path::PathBuf, sync::Mutex};
+use std::{fs, io, path::PathBuf};
 
 use crate::{domain::calendar::CalendarData, shared::storage::write_atomic};
 
@@ -79,14 +79,16 @@ impl CalendarStore for JsonFileStore {
     }
 }
 
-// ───────────── 内存存储：用于测试和预览 ─────────────
+// ───────────── 内存存储：仅用于测试 ─────────────
 
 /// 只保存在内存中，程序退出后数据即丢失。
+#[cfg(test)]
 #[derive(Default)]
 pub struct MemoryStore {
-    data: Mutex<CalendarData>,
+    data: std::sync::Mutex<CalendarData>,
 }
 
+#[cfg(test)]
 impl CalendarStore for MemoryStore {
     fn load(&self) -> Result<CalendarData, StoreError> {
         Ok(self.data.lock().unwrap().clone())
@@ -123,8 +125,7 @@ mod tests {
 
         let mut data = CalendarData::default();
         let day = date(2026, 12, 2);
-        data.set_mark(day, Some(Mark::Circle));
-        data.set_note(day, "约了喝咖啡");
+        data.set_entry(day, Some(Mark::Circle), "约了喝咖啡");
 
         store.save(&data).unwrap();
         assert!(path.exists());

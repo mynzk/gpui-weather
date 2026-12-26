@@ -1,18 +1,16 @@
 //! 天气时间线卡片：切换时段并查看对应详情。
 
 use gpui_kit::{
-    ClickEvent, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div, rgb,
+    ClickEvent, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
 };
 
 use crate::{
     domain::period::Period,
-    features::dashboard::{
-        WeatherQuery,
-        shared::{
-            timeline_detail_panel::TimelineDetailPanel, timeline_header::TimelineHeader,
-            timeline_picker::TimelinePicker,
-        },
+    features::dashboard::shared::{
+        timeline_detail_panel::TimelineDetailPanel, timeline_header::TimelineHeader,
+        timeline_picker::TimelinePicker,
     },
+    repository::weather_repository::WeatherQuery,
     shared::theme::SchemeExt,
 };
 
@@ -40,29 +38,23 @@ impl Render for WeatherTimelineCard {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = cx.scheme();
         let state = self.query.read(cx).state();
-        // 没有数据时在卡片中显示的提示
-        let placeholder = match state.error() {
-            Some(error) => error.to_string(),
-            None => "正在获取天气…".to_string(),
-        };
         // 只借用、不克隆：`Weather` 里还有一百多天的逐日数据，每次重绘都复制没有必要
         let weather = state.data();
 
         let root = div()
-            .w_full()
+            .flex_1()
             .min_w_0()
             .flex()
-            .flex_1()
             .flex_col()
             .border_1()
             .gap_4()
             .p_5()
             .rounded_3xl()
-            .border_color(rgb(0x000000))
+            .border_color(s.card_border)
             .bg(s.card_bg);
 
         let Some(weather) = weather else {
-            return root.child(div().text_color(s.text_muted).child(placeholder));
+            return root.child(div().text_color(s.text_muted).child(state.status_text()));
         };
 
         // 选中的时段缺数据时，退回第一个时段

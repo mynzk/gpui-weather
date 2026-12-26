@@ -60,9 +60,31 @@ impl City {
     }
 }
 
+/// 天空状况的大类，决定天气卡片的背景。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sky {
+    /// 晴或少云
+    Clear,
+    /// 阴
+    Cloudy,
+    Fog,
+    /// 各种降雨
+    Rain,
+    Snow,
+    Thunder,
+}
+
 /// 某个城市的天气。
 #[derive(Clone, Debug)]
 pub struct Weather {
+    /// 城市当地的今天；与用户所在时区的日期可能不同
+    pub today: Date,
+    /// 当前的天空状况
+    pub sky: Sky,
+    /// 当前是否为白天
+    pub is_day: bool,
+    /// 当前天气图标的资源路径
+    pub icon: &'static str,
     /// 数据对应的当地时间，如 `14:30`
     pub observed_at: SharedString,
     /// 天气概述，如「多云」
@@ -89,7 +111,9 @@ pub struct Weather {
     pub sunset: SharedString,
     /// 当天各时段的天气
     pub timeline: Vec<TimelineInfo>,
-    /// 逐日天气，包括过去和未来的一段时间，供日历使用
+    /// 从当前这个小时开始的逐小时天气
+    pub hourly: Vec<HourForecast>,
+    /// 逐日天气，包括过去和未来的一段时间，按日期排序
     pub daily: Vec<DayForecast>,
 }
 
@@ -98,6 +122,57 @@ impl Weather {
     pub fn on(&self, date: Date) -> Option<&DayForecast> {
         self.daily.iter().find(|day| day.date == date)
     }
+
+    /// 从今天开始的逐日预报，不含过去的日子。
+    pub fn upcoming(&self) -> impl Iterator<Item = &DayForecast> {
+        self.daily.iter().filter(|day| day.date >= self.today)
+    }
+
+    /// 测试用的假数据：晴天，没有逐时和逐日数据。
+    #[cfg(test)]
+    pub fn sample() -> Self {
+        Self {
+            today: jiff::civil::date(2026, 12, 23),
+            sky: Sky::Clear,
+            is_day: true,
+            icon: "icons/sun.svg",
+            observed_at: "14:30".into(),
+            description: "晴".into(),
+            temp: 20,
+            feels_like: 20,
+            temp_max: 25,
+            temp_min: 15,
+            pressure: 1010,
+            humidity: 50,
+            visibility_km: None,
+            aqi: None,
+            sunrise: "06:00".into(),
+            sunset: "18:00".into(),
+            timeline: vec![],
+            hourly: vec![],
+            daily: vec![],
+        }
+    }
+}
+
+/// 某个小时的天气。
+#[derive(Clone, Debug, PartialEq)]
+pub struct HourForecast {
+    pub date: Date,
+    /// 整点时间，如 `14:00`
+    pub time: SharedString,
+    /// 气温（摄氏度）
+    pub temp: i32,
+    /// 天气概述，如「多云」
+    pub summary: SharedString,
+    /// 图标的资源路径
+    pub icon: &'static str,
+    /// 风向与风速的显示文本
+    pub wind: SharedString,
+    /// 降雨概率（%）
+    pub rain_chance: Option<i32>,
+    /// 紫外线指数
+    pub uv: Option<i32>,
 }
 
 /// 某一天的天气。
@@ -114,4 +189,14 @@ pub struct DayForecast {
     pub icon: &'static str,
     /// 降雨概率（%），接口可能不提供
     pub rain_chance: Option<i32>,
+    /// 降水量（mm）
+    pub rain_sum: Option<f64>,
+    /// 最大风速（km/h）
+    pub wind_max: Option<i32>,
+    /// 最高紫外线指数
+    pub uv_max: Option<i32>,
+    /// 日出时间，如 `06:15`
+    pub sunrise: Option<SharedString>,
+    /// 日落时间，如 `17:50`
+    pub sunset: Option<SharedString>,
 }
